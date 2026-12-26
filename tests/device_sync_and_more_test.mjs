@@ -144,7 +144,7 @@ test("projectAccountDevices 在没有远端主机时仍把本机浏览器放在�
   });
 });
 
-test("projectAccountDevices 折叠已配对桌面主控并保留未配对手机、浏览器和未知主控", () => {
+test("projectAccountDevices 屏蔽所有桌面与未知主控，仅保留本机、手机和浏览器主控", () => {
   const result = projectAccountDevices(
     [
       { endpoint_id: "Host-A", name: "工作站", os: "windows", role: "host", online: true },
@@ -155,6 +155,13 @@ test("projectAccountDevices 折叠已配对桌面主控并保留未配对手机�
         role: "controller",
         client_kind: "desktop",
         host_endpoint_id: "hOsT-a",
+      },
+      {
+        endpoint_id: "legacy-desktop-controller",
+        name: "DESKTOP-L9FG31V",
+        os: "windows",
+        role: "controller",
+        online: false,
       },
       {
         endpoint_id: "mobile-controller",
@@ -176,7 +183,7 @@ test("projectAccountDevices 折叠已配对桌面主控并保留未配对手机�
       {
         endpoint_id: "unknown-controller",
         name: "未知控制端",
-        os: "linux",
+        os: "unknown",
         role: "controller",
         online: false,
       },
@@ -187,12 +194,11 @@ test("projectAccountDevices 折叠已配对桌面主控并保留未配对手机�
   assert.deepEqual(result.devices.map((device) => device.endpoint_id), ["Host-A"]);
   assert.deepEqual(
     result.moreDevices.map((device) => device.endpoint_id),
-    ["local-browser", "mobile-controller", "browser-controller", "unknown-controller"]
+    ["local-browser", "mobile-controller", "browser-controller"]
   );
   assert.equal(result.moreDevices[1].kind_label, "手机主控端");
   assert.equal(result.moreDevices[2].kind_label, "浏览器主控端");
   assert.deepEqual(result.moreDevices[2].controller_endpoint_ids, ["trusted-host"]);
-  assert.equal(result.moreDevices[3].kind_label, "主控端");
 });
 
 test("projectAccountDevices 按 client_kind 优先区分 Windows 浏览器主控端", () => {

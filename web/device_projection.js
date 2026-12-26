@@ -20,15 +20,26 @@ function describeControllerKind(clientKind, os) {
   const kind = String(clientKind ?? "").trim().toLowerCase();
   const platform = String(os ?? "").trim().toLowerCase();
   const mobileOs = platform === "android" || platform === "ios";
-  if (kind === "web") return mobileOs ? "手机浏览器" : "浏览器主控端";
-  if (kind === "mobile") return "手机主控端";
-  if (mobileOs) return "手机主控端";
+  if (kind === "web" || platform === "web") return mobileOs ? "手机浏览器" : "浏览器主控端";
+  if (kind === "mobile" || mobileOs) return "手机主控端";
   if (kind === "desktop") return "桌面主控端";
   return "主控端";
 }
 
 /**
- * 将账号快照拆为可远控主机与只读主控端；委托桌面主控折叠到对应主机行展示。
+ * 仅允许移动端与浏览器主控端进入「更多」列表；桌面委派伴生主控与旧版未标记桌面/未知记录
+ * 仅用于同账号免密信任，不在侧栏重复暴露。
+ */
+function isDisplayableRemoteController(clientKind, os) {
+  const kind = String(clientKind ?? "").trim().toLowerCase();
+  const platform = String(os ?? "").trim().toLowerCase();
+  if (kind === "web" || platform === "web") return true;
+  if (kind === "mobile" || platform === "android" || platform === "ios") return true;
+  return false;
+}
+
+/**
+ * 将账号快照拆为可远控主机与只读主控端；「更多」仅保留本机以及移动端/网页端纯主控节点。
  * 服务端列表若包含本机浏览器记录，保留其权威名称、最近在线时间、中继地址与在线状态。
  */
 export function projectAccountDevices(rawDevices, { localEndpointId = "", localName = "", localOs = "" } = {}) {
@@ -91,12 +102,18 @@ export function projectAccountDevices(rawDevices, { localEndpointId = "", localN
       if (controller.online !== undefined) localDevice.online = Boolean(controller.online);
       continue;
     }
-    const hostEndpointId = endpointKey(controller.host_endpoint_id);
-    if ((hostEndpointId && hostEndpointSet.has(hostEndpointId)) || (key && seen.has(key))) continue;
-    if (key) seen.add(key);
-
     const os = String(controller.os ?? "").trim().toLowerCase();
     const clientKind = String(controller.client_kind ?? "").trim().toLowerCase();
+    const hostEndpointId = endpointKey(controller.host_endpoint_id);
+    if (
+      !isDisplayableRemoteController(clientKind, os) ||
+      (hostEndpointId && hostEndpointSet.has(hostEndpointId)) ||
+      (key && seen.has(key))
+    ) {
+      continue;
+    }
+    if (key) seen.add(key);
+
     const kindLabel = describeControllerKind(clientKind, os);
     remoteControllers.push({ ...controller, kind_label: kindLabel });
   }
