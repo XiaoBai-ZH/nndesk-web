@@ -59,6 +59,8 @@ export function projectAccountDevices(rawDevices, { localEndpointId = "", localN
 
   const hostEndpointSet = new Set(hosts.map((device) => endpointKey(device.endpoint_id)).filter(Boolean));
   const localKey = endpointKey(localEndpointId);
+  // 本机不一定出现在云端主机列表中，仍需折叠与它配对的主控端。
+  if (localKey) hostEndpointSet.add(localKey);
   const localOsKey = String(localOs ?? "").trim().toLowerCase();
   const localDevice = {
     endpoint_id: localEndpointId,
@@ -118,14 +120,13 @@ export function projectAccountDevices(rawDevices, { localEndpointId = "", localN
     remoteControllers.push({ ...controller, kind_label: kindLabel });
   }
 
-  // 排序保持稳定、可预测：在线优先，其次原生手机主控，再按名称与 EndpointId 排序。
+  // 排序保持稳定、可预测；网页类别优先于手机平台，分类顺序与桌面端一致。
   const controllerRank = (device) => {
     const clientKind = String(device.client_kind ?? "").trim().toLowerCase();
     const os = String(device.os ?? "").trim().toLowerCase();
-    if (clientKind === "mobile" || (isMobileOs(os) && clientKind !== "web" && clientKind !== "desktop")) {
-      return 0;
-    }
-    return clientKind === "web" || clientKind === "desktop" ? 1 : 2;
+    if (clientKind === "web" || os === "web") return 1;
+    if (clientKind === "mobile" || isMobileOs(os)) return 0;
+    return 2;
   };
   remoteControllers.sort((a, b) => {
     const onlineOrder = Number(Boolean(b.online)) - Number(Boolean(a.online));
