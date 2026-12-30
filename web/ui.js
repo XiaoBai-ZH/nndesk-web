@@ -13,9 +13,10 @@ import { CursorOwnershipPolicy, applyCursorToCanvas } from "./cursor.js";
 import { abortLinkDiagnosis, handleDiagProbeResponse } from "./diag_probe.js";
 import { StreamingFileManager } from "./files.js";
 import { RemoteInputController } from "./input.js";
-import { DisplayVideoDecoder, OpusAudioPlayer, probeHevcSupport } from "./media.js";
+import { DisplayVideoDecoder, OpusAudioPlayer, probeHevcSupport, sessionCodecOptions } from "./media.js";
 import { SessionPopoutManager } from "./popout.js";
-import { NnDeskHybridTransport, detectBrowserOs, ensureWasmLoaded } from "./transport.js";
+import { NnDeskHybridTransport, buildProfileUpdate, detectBrowserOs, ensureWasmLoaded } from "./transport.js";
+import { raceWithAbort } from "./webrtc_bulk.js";
 import { renderDevices, renderRecentChips, saveRecentTarget, syncAccountAndDevices, wireConsoleEvents } from "./ui_console.js";
 import {
   loadRemoteDir,
@@ -45,9 +46,12 @@ const state = {
   moreDevices: [],
   selectedItem: null,
   localEndpointId: "",
+  browserSupportsHevc: false,
   hevcCapable: false,
   preferredCodec: "H264",
   hevcFallbackNotified: false,
+  textMode: false,
+  connectAbort: null,
   transport: null,
   decoders: new Map(),
   audio: new OpusAudioPlayer(),
@@ -212,24 +216,13 @@ function cycleDisplay(step) {
 function sendQualityProfile(maxBitrateKbps = null, targetFps = null, codec = null) {
   if (typeof maxBitrateKbps === "number" && maxBitrateKbps > 0) state.qualityProfile.maxBitrateKbps = maxBitrateKbps;
   if (typeof targetFps === "number" && targetFps > 0) state.qualityProfile.targetFps = targetFps;
-  if (codec === "Hevc" && state.hevcCapable) state.preferredCodec = "Hevc";
+  if (codec === "Hevc" && !state.textMode && state.hevcCapable) state.preferredCodec = "Hevc";
   else if (codec === "H264") state.preferredCodec = "H264";
-  const { maxBitrateKbps: kbps, targetFps: fps } = state.qualityProfile;
-  const preferred = state.preferredCodec === "Hevc" && state.hevcCapable ? "Hevc" : "H264";
-  state.transport?.sendControlMsg({
-    UpdateProfile: {
-      quality_preset: kbps >= 25000 ? "Ultra" : kbps >= 12000 ? "Balanced" : "Smooth",
-      target_fps: fps,
-      min_bitrate_kbps: Math.min(2000, kbps),
-      max_bitrate_kbps: kbps,
-      preferred_codec: preferred,
-      chroma: "Yuv420",
-      color_depth: "Bit8",
-      cursor_mode: "DesktopLocal",
-      audio_enabled: state.audio.enabled,
-      clipboard_sync: true,
-    },
-  });
+  state.transport?.sendControlMsg(buildProfileUpdate({
+    ...state.qualityProfile,
+    useHevc: !state.textMode && state.hevcCapable && state.preferredCodec === "Hevc",
+    audioEnabled: state.audio.enabled,
+  }));
 }
 
 /** 启动拖拽或选取的大文件 64 KiB 真流式上传（受 `canMutateRemote` 门禁保护）。 */
@@ -311,9 +304,14 @@ function handleControlEvent(msg) {
 /** 发起远程会话连接，保留分享 PIN 的显式来源；失败时彻底退回控制台，避免黑屏画布卡死。 */
 async function startSession({
   rawTarget, credential = "", authMethod = "", relayUrlOverride = "",
-  hostNameHint = "", viewOnly = false, forceRelay = false, openFilesAfter = false,
+  hostNameHint = "", viewOnly = false, forceRelay = false, openFilesAfter = false, textMode = false,
 }) {
   closeSession(false);
+  // 关闭会话时即使 WASM 仍在加载、传输对象尚未创建，也要作废本次拨号。
+  const attempt = new AbortController();
+  state.connectAbort = attempt;
+  state.textMode = textMode;
+  if (textMode) state.qualityProfile.targetFps = 30;
   $("session-view").hidden = false;
   $("connecting-card").hidden = false;
   $("connecting-title").textContent = hostNameHint ? `正在连接 ${hostNameHint}` : "正在连接远端主机";
@@ -327,7 +325,8 @@ async function startSession({
   updateSignalAndHud(state);
 
   try {
-    const wasm = await ensureWasmLoaded();
+    const wasm = await raceWithAbort(ensureWasmLoaded(), attempt.signal);
+    if (attempt.signal.aborted) return;
     const identity = wasm.get_or_create_browser_identity();
     state.localEndpointId = identity.endpoint_id;
     $("local-ep-display").value = identity.endpoint_id;
@@ -367,17 +366,19 @@ async function startSession({
         $("stage-banner").hidden = false;
         state.input?.releaseAllModifiers();
       },
-    });
+    }, wasm);
     state.transport = transport;
 
-    const { bootstrap } = await transport.connect({
+    Object.assign(state, sessionCodecOptions(state.browserSupportsHevc, textMode));
+    const connecting = transport.connect({
       endpointId, relayUrls: safeRelayUrls, authMethod: effectiveAuthMethod, credential: effectiveCred,
-      viewOnly, forceRelay, supportsHevc: state.hevcCapable, audioEnabled: true,
+      viewOnly, forceRelay, textMode, supportsHevc: state.hevcCapable, audioEnabled: true,
       maxBitrateKbps: state.qualityProfile.maxBitrateKbps, targetFps: state.qualityProfile.targetFps,
       customIce: state.settings.customIceUrl
         ? { url: state.settings.customIceUrl, username: state.settings.customIceUser, credential: state.settings.customIceCredential }
         : null,
     });
+    const { bootstrap } = await raceWithAbort(connecting, attempt.signal);
     if (state.transport !== transport || transport.closed) {
       transport.close(false);
       return;
@@ -412,10 +413,12 @@ async function startSession({
     if (!isTouch) state.input?.focusIme();
     if (openFilesAfter) openFileDrawer();
   } catch (err) {
-    if (err?.message === "连接已取消") return;
+    if (attempt.signal.aborted || err?.message === "连接已取消") return;
     $("connecting-card").hidden = true;
     closeSession(true);
     showToast(`连接失败：${err?.message || err}`, 4200);
+  } finally {
+    if (state.connectAbort === attempt) state.connectAbort = null;
   }
 }
 
@@ -426,6 +429,7 @@ function mountSessionControllers() {
     getHostName: () => state.remoteHostName,
     getActiveDisplayId: () => state.activeDisplayId,
     getRemoteOs: () => state.remoteOs,
+    getMacWheelPercent: () => state.settings.macWheelPercent,
     getTransport: () => state.transport,
     isViewOnly: () => !canMutateRemote(),
     shouldSwapCtrlCmd: () => state.settings.swapCtrlCmd !== false,
@@ -444,6 +448,7 @@ function mountSessionControllers() {
     onPopupClipboardText: (text) => state.input?.pushExplicitClipboardText(text),
     onFramePresented: (dispId, frameSeq) => {
       if (dispId !== state.activeDisplayId) return;
+      state.decoders.get(dispId)?.markPresented();
       applyCursorCss(state.cursor.onFramePresented(frameSeq));
     },
   });
@@ -453,6 +458,7 @@ function mountSessionControllers() {
     canvas: $("remote-canvas"), imeInput: $("ime-proxy"),
     getTransport: () => state.transport, getActiveDisplayId: () => state.activeDisplayId,
     getRemoteOs: () => state.remoteOs, getLocalOs: () => detectBrowserOs(),
+    getMacWheelPercent: () => state.settings.macWheelPercent,
     isSessionActive: () => isInputCaptured(), isViewOnly: () => !canMutateRemote(),
     shouldSwapCtrlCmd: () => state.settings.swapCtrlCmd !== false,
     onLocalShortcut: (code) => {
@@ -471,6 +477,8 @@ function mountSessionControllers() {
 
 /** 彻底关闭当前会话并回收所有解码器、弹出窗、输入监听器与 QUIC/WebRTC 资源。 */
 function closeSession(hideView = true) {
+  state.connectAbort?.abort();
+  state.connectAbort = null;
   abortLinkDiagnosis(state);
   if (state.timerInterval) clearInterval(state.timerInterval);
   state.timerInterval = null;
@@ -509,12 +517,11 @@ async function bootstrapApp() {
   window.addEventListener("beforeunload", () => closeSession(false));
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch(() => {});
 
-  state.hevcCapable = await probeHevcSupport();
-  state.preferredCodec = state.hevcCapable ? "Hevc" : "H264";
+  state.browserSupportsHevc = await probeHevcSupport();
   const hasWebCodecs = typeof VideoDecoder !== "undefined";
   $("cap-webcodecs-dot").className = `dot${hasWebCodecs ? " online" : " warning"}`;
   $("cap-webcodecs").textContent = hasWebCodecs
-    ? `WebCodecs 硬解：已就绪（${state.hevcCapable ? "HEVC + H.264" : "H.264"}）`
+    ? `WebCodecs 已就绪（${state.browserSupportsHevc ? "HEVC + H.264" : "H.264"}）`
     : "WebCodecs：需在 HTTPS 或 localhost 安全上下文运行";
   const hasFsa = typeof window.showSaveFilePicker === "function";
   $("cap-fsa-dot").className = `dot${hasFsa ? " online" : ""}`;

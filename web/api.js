@@ -44,6 +44,7 @@ export function loadServerSettings() {
     customIceCredential: "",
     theme: "system",
     swapCtrlCmd: true,
+    textMode: false,
   };
   try {
     const raw = localStorage.getItem(SERVER_CFG_KEY);
@@ -126,15 +127,22 @@ export function sanitizeRelayUrlsForPage(
   const sameOriginRelay = parsedPage ? `${parsedPage.origin}/relay` : "";
   const defaultRelay = resolveDefaultRelayUrl(serverUrl, customRelayUrl);
 
-  const preferred = [];
-  const fallback = [];
-  const seen = new Set();
+  const preferred = new Map();
+  const fallback = new Map();
+  const pageRoot = parsedPage ? parsedPage.origin + "/" : "";
+  let hasRoot = false;
 
-  const pushUnique = (bucket, urlStr) => {
-    const clean = String(urlStr || "").trim();
-    if (!clean || seen.has(clean)) return;
-    seen.add(clean);
-    bucket.push(clean);
+  // 本站根地址和 /relay 接到同一网关。保留首次出现的位置，优先使用设备通告的根地址。
+  // 只比较浏览器规范化后的完整 URL，独立端口、自定义路径和鉴权参数保持独立。
+  const pushUnique = (bucket, url, href = url) => {
+    if (href === pageRoot && !hasRoot) {
+      bucket.set(sameOriginRelay, url);
+      hasRoot = true;
+      return;
+    }
+    const isGateway = href === pageRoot || href === sameOriginRelay || href === sameOriginRelay + "/";
+    const key = isGateway ? sameOriginRelay : url;
+    if (!bucket.has(key)) bucket.set(key, url);
   };
 
   const candidates = [];
@@ -154,12 +162,8 @@ export function sanitizeRelayUrlsForPage(
       continue;
     }
     const hostLoopback = isLoopbackHostname(parsed.hostname);
-    // 远端页面绝不拨号不可达的 127.0.0.1 中继（对应 server-guard P2-2 客户端兜底）
-    if (hostLoopback && parsedPage && !pageIsLoopback) {
-      if (defaultRelay) pushUnique(preferred, defaultRelay);
-      if (sameOriginRelay) pushUnique(preferred, sameOriginRelay);
-      continue;
-    }
+    // 默认地址和本站网关已列入候选，不能在此绕过它们各自的协议及环回检查。
+    if (hostLoopback && parsedPage && !pageIsLoopback) continue;
     if (isHttpsPage && parsed.protocol === "http:") {
       const sameAsPage = parsedPage && parsed.hostname === parsedPage.hostname;
       const sameAsServer = parsedServer && parsed.hostname === parsedServer.hostname;
@@ -168,16 +172,16 @@ export function sanitizeRelayUrlsForPage(
       } else if (sameAsServer && parsedServer?.protocol === "https:") {
         pushUnique(preferred, `${parsedServer.origin}/relay`);
       } else if (hostLoopback) {
-        pushUnique(fallback, clean);
+        pushUnique(fallback, clean, parsed.href);
       }
       // 其他跨主机明文 http:// 在 HTTPS 页面必遭 Mixed Content 拒绝，直接剔除
       continue;
     }
-    if (parsed.protocol === "https:") pushUnique(preferred, clean);
-    else if (parsed.protocol === "http:") pushUnique(fallback, clean);
+    if (parsed.protocol === "https:") pushUnique(preferred, clean, parsed.href);
+    else if (parsed.protocol === "http:") pushUnique(fallback, clean, parsed.href);
   }
 
-  return [...preferred, ...fallback];
+  return [...preferred.values(), ...fallback.values()];
 }
 
 /**

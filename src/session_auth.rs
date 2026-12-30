@@ -15,8 +15,9 @@ use nndesk_protocol::{
     AuthMethod, AuthProof, CodecCapabilities, ControlMessage, CursorBitmap,
     CursorPresentationUpdate, CursorShapeUpdate, CursorStateUpdate, CursorStreamScope,
     FEAT_APPS_CATALOG_V2, FEAT_CURSOR_PRESENTATION, FEAT_DIAG_PROBE, FEAT_MOBILE_VIEWPORT_FIT,
-    FEAT_REMOTE_FILE_OFFER, FEAT_WEBRTC_SIGNAL, HandshakeHello, PROTOCOL_VERSION,
-    PeerCapabilitiesExtInfo, compute_auth_proof_digest,
+    FEAT_REMOTE_FILE_OFFER, FEAT_VIDEO_DELIVERY_FEEDBACK, FEAT_VIDEO_KEYFRAME_RECEIPT,
+    FEAT_WEBRTC_SIGNAL, HandshakeHello, PROTOCOL_VERSION, PeerCapabilitiesExtInfo,
+    compute_auth_proof_digest,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +32,32 @@ pub const TRUSTED_PEER_CREDENTIAL: &[u8] = b"trusted-peer";
 
 /// 主机明确拒绝凭据时的线缆理由；其他拒绝原因不得触发自动换方式重试。
 pub const CREDENTIAL_AUTH_FAILED_REASON: &str = "凭据错误或临时 PIN 已过期";
+
+/// 鉴权通过后，主机仍可能在分配桌面时拒绝会话。只提取提示，不重试凭据或自动接管。
+/// 新端发送结构化冲突，旧端只发送拒绝原因；两者都不向浏览器暴露占用者名称。
+pub fn negotiation_rejection(message: &ControlMessage) -> Option<&str> {
+    const BUSY: &str = "远端桌面正被其他会话占用，请稍后再试";
+    match message {
+        ControlMessage::SessionTakeoverConflict(_) => Some(BUSY),
+        ControlMessage::AuthResult {
+            accepted: false,
+            reason,
+            ..
+        } => {
+            let reason = reason.as_deref().unwrap_or_default().trim();
+            // 旧主机通过 AppError::Conflict 格式化原因，其他资源冲突应保留原文。
+            let detail = reason.strip_prefix("资源冲突：").unwrap_or(reason);
+            if detail.starts_with("SessionConflict {") {
+                Some(BUSY)
+            } else if reason.is_empty() {
+                Some("对端拒绝流协商")
+            } else {
+                Some(reason)
+            }
+        }
+        _ => None,
+    }
+}
 
 /// 浏览器端发起连接时的配置参数（支持协助票据/PIN、无人值守密码与同账号免密直连）。
 #[derive(Clone, Debug, Deserialize)]
@@ -54,6 +81,9 @@ pub struct WebConnectConfig {
     pub view_only: bool,
     #[serde(default = "default_true")]
     pub supports_hevc: bool,
+    /// 本次会话主动选择文字模式时限制协商分辨率，旧调用方保持原来的上限。
+    #[serde(default)]
+    pub text_mode: bool,
     #[serde(default = "default_true")]
     pub audio_enabled: bool,
     #[serde(default = "default_max_fps")]
@@ -455,7 +485,7 @@ impl WebConnectConfig {
 
     /// 构造标准 `nndesk/1` Plane 0 握手首包 `ControlMessage::Hello`。
     pub fn build_hello(&self) -> ControlMessage {
-        let supported_codecs = if self.supports_hevc {
+        let supported_codecs = if self.supports_hevc && !self.text_mode {
             vec![VideoCodecKind::Hevc, VideoCodecKind::H264]
         } else {
             vec![VideoCodecKind::H264]
@@ -465,9 +495,14 @@ impl WebConnectConfig {
             supports_yuv444: false,
             supports_hdr10: false,
             yuv444_hdr_mutually_exclusive: true,
-            max_width: 3840,
-            max_height: 2160,
-            max_fps: self.target_fps.clamp(15, 144),
+            max_width: if self.text_mode { 2560 } else { 3840 },
+            max_height: if self.text_mode { 1440 } else { 2160 },
+            // 文字模式起步 30 帧，仍允许会话内切到 60 帧。
+            max_fps: if self.text_mode {
+                60
+            } else {
+                self.target_fps.clamp(15, 144)
+            },
             supports_virtual_display: true,
             supports_opus_audio: self.audio_enabled,
             supports_true_opus: self.audio_enabled,
@@ -527,10 +562,14 @@ impl WebConnectConfig {
         let max_kbps = self.max_bitrate_kbps.clamp(1_000, 150_000);
         ControlMessage::UpdateProfile(StreamProfile {
             quality_preset: QualityPreset::Balanced,
-            target_fps: self.target_fps.clamp(15, 144),
+            target_fps: if self.text_mode {
+                30
+            } else {
+                self.target_fps.clamp(15, 144)
+            },
             min_bitrate_kbps: 1_500.min(max_kbps),
             max_bitrate_kbps: max_kbps,
-            preferred_codec: if self.supports_hevc {
+            preferred_codec: if self.supports_hevc && !self.text_mode {
                 VideoCodecKind::Hevc
             } else {
                 VideoCodecKind::H264
@@ -551,7 +590,9 @@ impl WebConnectConfig {
                 | FEAT_MOBILE_VIEWPORT_FIT
                 | FEAT_APPS_CATALOG_V2
                 | FEAT_WEBRTC_SIGNAL
-                | FEAT_CURSOR_PRESENTATION,
+                | FEAT_CURSOR_PRESENTATION
+                | FEAT_VIDEO_DELIVERY_FEEDBACK
+                | FEAT_VIDEO_KEYFRAME_RECEIPT,
             hw_encode: false,
             capture_backend: "webcodecs".to_owned(),
         }

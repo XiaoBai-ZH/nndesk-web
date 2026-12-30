@@ -66,7 +66,7 @@ nndesk-server --web-dir ./nndesk-web-v0.1.32
 #### Prerequisites
 
 - Clone sibling core repository `../nndesk` (provides shared `nndesk-domain` and `nndesk-protocol` crates)
-- Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml) (`1.98.1`, with `wasm32-unknown-unknown` target)
+- Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml) (`1.100.0`, with `wasm32-unknown-unknown` target)
 - `wasm-bindgen-cli` `0.2.130` (strictly matching `Cargo.toml`)
 - Node.js 20+ (for frontend unit tests)
 
@@ -90,6 +90,12 @@ cargo test --locked
 node --test tests/web_media_and_stream_test.mjs
 python3 scripts/test-generate-release-notes.py
 ```
+
+## Video and scrolling
+
+- The first session starts in standard mode. **Clear text (清晰文字)** requests H.264 at up to 2560×1440 and 30 fps, with the same 14 Mbps bitrate cap. Quick Connect and My Devices share the last checkbox choice in this browser.
+- **Control Center → Quality** shows the session mode, decoded resolution, codec and rendered frame rate. Switching to 60 fps applies to the current session. The next connection starts with the selected mode's defaults.
+- When controlling a Mac, adjust **Control Center → View → Mac scroll speed** for the mouse wheel and trackpad. The default is 75%. Select 100% for the original scaling. The browser remembers this setting. Other host systems and touchscreen gestures are unaffected.
 
 ## Browser Support
 

@@ -66,7 +66,7 @@ nndesk-server --web-dir ./nndesk-web-v0.1.32
 #### 前置要求
 
 - 同级目录检出配套核心仓库 `../nndesk`（提供 `nndesk-domain` 与 `nndesk-protocol` 共享协议 crate）
-- 安装 [rust-toolchain.toml](rust-toolchain.toml) 锁定的 Rust 工具链（`1.98.1`，含 `wasm32-unknown-unknown` 目标）
+- 安装 [rust-toolchain.toml](rust-toolchain.toml) 锁定的 Rust 工具链（`1.100.0`，含 `wasm32-unknown-unknown` 目标）
 - `wasm-bindgen-cli` `0.2.130`（与 `Cargo.toml` 锁定版本严格一致）
 - Node.js 20+（用于运行前端单元测试）
 
@@ -90,6 +90,12 @@ cargo test --locked
 node --test tests/web_media_and_stream_test.mjs
 python3 scripts/test-generate-release-notes.py
 ```
+
+## 画质与滚动
+
+- 首次连接使用普通模式。勾选 **清晰文字** 后，初始请求为 H.264、最高 2560×1440、30 帧/秒，码率上限仍为 14 Mbps。快速连接与设备列表共享本浏览器上次的勾选状态。
+- **控制中心 → 画质** 顶部显示当前模式、解码分辨率、编码和实际绘制帧率。可在会话内切换到 60 帧/秒，下一次连接仍按所选模式的初始值开始。
+- 控制 Mac 时，在 **控制中心 → 视图 → Mac 滚动速度** 调整鼠标滚轮和触控板。默认 75%，100% 对应原换算倍率。浏览器会保存这个设置，其他系统和手机触屏手势不受影响。
 
 ## 浏览器支持
 

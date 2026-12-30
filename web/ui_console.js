@@ -292,6 +292,19 @@ export function wireAuthStorageEvents(state, showToast) {
   return () => window.removeEventListener?.("storage", listener);
 }
 
+/** 快速连接与设备页共享本浏览器的画质选择，不记录设备、账号或本次强制中继选项。 */
+export function wireTextModePreference(state) {
+  const boxes = [$("assist-text-clarity"), $("dev-text-clarity")].filter(Boolean);
+  for (const box of boxes) {
+    box.checked = state.settings.textMode === true;
+    box.onchange = () => {
+      state.settings.textMode = box.checked;
+      saveServerSettings({ textMode: box.checked });
+      for (const other of boxes) other.checked = box.checked;
+    };
+  }
+}
+
 /**
  * 绑定主控制台事件与协助口令智能拆分；自动拆填的分享 PIN 保留显式来源，手工编辑后立即失效。
  */
@@ -349,6 +362,7 @@ export function wireConsoleEvents({ state, applyTheme, showToast, startSession }
   $("set-swap-mod").onchange = (e) => {
     state.settings = saveServerSettings({ swapCtrlCmd: e.target.checked });
   };
+  wireTextModePreference(state);
 
   for (const [id, key] of [
     ["set-server-url", "serverUrl"],
@@ -399,6 +413,9 @@ export function wireConsoleEvents({ state, applyTheme, showToast, startSession }
         rawTarget: $("assist-target").value,
         credential: $("assist-cred").value,
         authMethod: $("assist-cred").dataset.authMethod || "",
+        // 建连以本页当前勾选为准，另一标签页可以有不同选择。
+        textMode: $("assist-text-clarity")?.checked === true,
+        forceRelay: $("assist-force-relay")?.checked === true,
       })
     );
   };
@@ -485,6 +502,7 @@ export function wireConsoleEvents({ state, applyTheme, showToast, startSession }
       authMethod: "trusted",
       relayUrlOverride: dev.relay_url || "",
       hostNameHint: dev.name,
+      textMode: !extra.openFilesAfter && $("dev-text-clarity")?.checked === true,
       ...extra,
     });
   };

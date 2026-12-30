@@ -16,7 +16,7 @@ use nndesk_protocol::{
 };
 
 use crate::session_auth::{
-    SessionBootstrapSummary, WebAuthRetryState, cursor_negotiation_for_peer,
+    SessionBootstrapSummary, WebAuthRetryState, cursor_negotiation_for_peer, negotiation_rejection,
 };
 
 /// 握手失败及是否允许调用方在全新 QUIC 连接上执行唯一的无人值守回退。
@@ -179,7 +179,11 @@ pub(crate) async fn perform_handshake(
     let mut peer_ext = None;
 
     let negotiated = loop {
-        match read_handshake_control(ctrl_recv).await? {
+        let message = read_handshake_control(ctrl_recv).await?;
+        if let Some(reason) = negotiation_rejection(&message) {
+            return Err(HandshakeError::new(reason.to_owned()));
+        }
+        match message {
             ControlMessage::HostInfo {
                 host_os,
                 host_name,

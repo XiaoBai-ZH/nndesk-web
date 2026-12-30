@@ -12,9 +12,12 @@ import {
   isCurrentAuthGeneration,
   renameHostDevice,
   renameLocalBrowserDevice,
+  resetAccountSessionUi,
+  restoreLoggedOutSession,
   stopAccountSyncTimer,
   syncAccountAndDevices,
   toggleFavoriteHostDevice,
+  wireTextModePreference,
 } from "../web/ui_console.js";
 import {
   LOCAL_BROWSER_KEY,
@@ -23,6 +26,7 @@ import {
   formatLocalTimestamp,
   heartbeatDevice,
   logoutAccount,
+  loadServerSettings,
   patchDevice,
   projectAccountDevices,
   registerBrowserController,
@@ -1353,6 +1357,79 @@ test("本机浏览器选择跨 EndpointId 初始化保持且切换视图清除�
         dom.elements.get("sidebar-more-list").children[0].classList.contains("selected"),
         false
       );
+    } finally {
+      dom.restore();
+    }
+  });
+});
+
+test("清晰文字初始关闭，快速连接和设备列表共享浏览器上次选择", async () => {
+  await withLocalStorage(async (storage) => {
+    const dom = installFakeDom(["sidebar-device-list", "dev-workbench", "assist-text-clarity", "dev-text-clarity"]);
+    try {
+      const quick = dom.elements.get("assist-text-clarity");
+      const device = dom.elements.get("dev-text-clarity");
+      const open = () => {
+        const state = makeSyncState({
+          devices: [makeHost(), makeHost({ endpoint_id: "host-2" })],
+          settings: loadServerSettings(),
+        });
+        wireTextModePreference(state);
+        return state;
+      };
+      const state = open();
+      assert.equal(quick.checked, false);
+      assert.equal(device.checked, false);
+      quick.checked = true;
+      quick.onchange();
+      assert.equal(device.checked, true);
+      for (const endpointId of ["host-1", "host-2"]) {
+        state.selectedItem = { kind: "host", endpointId };
+        renderDevices(state);
+        assert.equal(device.checked, true);
+      }
+      assert.equal(open().settings.textMode, true);
+      assert.equal(quick.checked, true);
+      device.checked = false;
+      device.onchange();
+      assert.equal(quick.checked, false);
+      assert.equal(open().settings.textMode, false);
+      assert.doesNotMatch(JSON.stringify([...storage]), /host-1|host-2|token-a/);
+    } finally {
+      dom.restore();
+    }
+  });
+});
+
+test("登出和跨账号切换只清除强制中继，保留本浏览器的画质偏好", () => {
+  const dom = installFakeDom(["assist-text-clarity", "dev-text-clarity", "assist-force-relay"]);
+  try {
+    for (const reset of [restoreLoggedOutSession, resetAccountSessionUi]) {
+      const state = makeSyncState({ settings: { textMode: true } });
+      wireTextModePreference(state);
+      dom.elements.get("assist-force-relay").checked = true;
+      reset(state);
+      assert.equal(dom.elements.get("assist-force-relay").checked, false);
+      assert.equal(dom.elements.get("assist-text-clarity").checked, true);
+      assert.equal(dom.elements.get("dev-text-clarity").checked, true);
+    }
+  } finally {
+    dom.restore();
+  }
+});
+
+test("记住画质选择不会重载其他标签的服务器和中继设置", async () => {
+  await withLocalStorage(async () => {
+    const dom = installFakeDom(["assist-text-clarity", "dev-text-clarity"]);
+    try {
+      const state = makeSyncState({ settings: { serverUrl: "https://desk.example", relayUrl: "https://relay.example" } });
+      const before = { ...state.settings };
+      wireTextModePreference(state);
+      const box = dom.elements.get("assist-text-clarity");
+      box.checked = true;
+      box.onchange();
+      assert.deepEqual(state.settings, { ...before, textMode: true });
+      assert.equal(loadServerSettings().textMode, true);
     } finally {
       dom.restore();
     }
