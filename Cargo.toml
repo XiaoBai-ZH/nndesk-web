@@ -10,7 +10,7 @@
 name = "nndesk-web"
 version = "0.1.32"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.100"
 authors = ["kongweiguang"]
 license = "GPL-3.0-or-later"
 repository = "https://github.com/kongweiguang/nndesk-web.git"
@@ -50,8 +50,6 @@ tokio = { version = "1", default-features = false, features = ["sync", "io-util"
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console_error_panic_hook = "0.1"
 getrandom = { version = "0.4", features = ["wasm_js"] }
-getrandom_03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
-getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
 uuid = { version = "1", features = ["js"] }
 chrono = { version = "0.4", default-features = false, features = ["wasmbind"] }
 js-sys = "0.3"
