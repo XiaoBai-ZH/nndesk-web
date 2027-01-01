@@ -44,6 +44,7 @@ export function loadServerSettings() {
     customIceCredential: "",
     theme: "system",
     swapCtrlCmd: true,
+    textMode: false,
   };
   try {
     const raw = localStorage.getItem(SERVER_CFG_KEY);
