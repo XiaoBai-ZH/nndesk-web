@@ -45,7 +45,7 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 
 # iroh 浏览器版仅走 relay WebSocket；关闭默认特性以剔除 ring / 端口映射 / mDNS 等原生依赖
 iroh = { version = "1.5", default-features = false }
-tokio = { version = "1", default-features = false, features = ["sync", "io-util"] }
+tokio = { version = "1", default-features = false, features = ["sync", "io-util", "macros"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console_error_panic_hook = "0.1"
@@ -56,7 +56,7 @@ js-sys = "0.3"
 serde-wasm-bindgen = "0.6"
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["console", "Window", "Storage", "Location"] }
+web-sys = { version = "0.3", features = ["console", "Window", "Storage", "Location", "AbortSignal", "EventTarget"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

@@ -60,13 +60,31 @@ export function detectBrowserOs() {
   return "linux";
 }
 
+/** 将网页画质选项编码为协议已有的档位。14 Mbps 保持默认档，其他码率随自定义配置下发。 */
+export function buildProfileUpdate({ maxBitrateKbps, targetFps, useHevc, audioEnabled }) {
+  return {
+    UpdateProfile: {
+      quality_preset: maxBitrateKbps === 14_000 ? "Balanced" : "Custom",
+      target_fps: targetFps,
+      min_bitrate_kbps: Math.min(2000, maxBitrateKbps),
+      max_bitrate_kbps: maxBitrateKbps,
+      preferred_codec: useHevc ? "Hevc" : "H264",
+      chroma: "Yuv420",
+      color_depth: "Bit8",
+      cursor_mode: "DesktopLocal",
+      audio_enabled: audioEnabled,
+      clipboard_sync: true,
+    },
+  };
+}
+
 /**
  * nnDesk 浏览器混合传输客户端：对外暴露统一的控制/数据报/批量流收发接口。
  */
 export class NnDeskHybridTransport {
-  constructor(callbacks) {
+  constructor(callbacks, wasm = null) {
     this.callbacks = callbacks || {};
-    this.wasm = null;
+    this.wasm = wasm;
     this.iroh = null;
     this.webrtc = null;
 
@@ -76,6 +94,7 @@ export class NnDeskHybridTransport {
     this.lastHostEncodeUs = 0;
     this.bootstrap = null;
     this.closed = false;
+    this.sessionAbort = null;
 
     this.pingSeq = 1;
     this.pingTimer = null;
@@ -86,12 +105,26 @@ export class NnDeskHybridTransport {
    * 建立到远端主机的完整会话：懒加载 WASM → `iroh-relay` 握手协商 → 并发竞速 WebRTC P2P。
    */
   async connect(opts) {
+    if (this.sessionAbort) throw new Error("会话正在连接或已连接");
     this.closed = false;
+    this.linkMode = "connecting";
+    const session = new AbortController();
+    this.sessionAbort = session;
+    try {
+      return await this.connectWithSignal(opts, session.signal);
+    } catch (err) {
+      if (this.sessionAbort === session) this.close();
+      throw err;
+    }
+  }
+
+  /** 关闭时中止本轮 WASM 拨号，防止旧握手在立即重连后继续占用同一个中继身份。 */
+  async connectWithSignal(opts, signal) {
     const onStep = (step, detail) => this.callbacks.onStep?.(step, detail);
 
     onStep("loading_wasm", "正在加载零依赖 WASM 加密与协议内核...");
-    this.wasm = await ensureWasmLoaded();
-    if (this.closed) throw new Error("连接已取消");
+    this.wasm ??= await ensureWasmLoaded();
+    if (signal.aborted) throw new Error("连接已取消");
     const identity = this.wasm.get_or_create_browser_identity();
 
     const relayUrls = (opts.relayUrls || []).map((u) => String(u || "").trim()).filter(Boolean);
@@ -111,9 +144,12 @@ export class NnDeskHybridTransport {
     };
 
     onStep("iroh", "正在通过加密中继建连并执行挑战响应鉴权...");
-    const onControl = (msgObj, rawBytes) => this.handleIncomingControl(msgObj, rawBytes, "iroh");
+    // closed 在重连时会恢复，只有本次会话自己的 signal 能隔离上一轮迟到的消息。
+    const onControl = (msgObj, rawBytes) => {
+      if (!signal.aborted) this.handleIncomingControl(msgObj, rawBytes, "iroh");
+    };
     const onVideo = (seq, tsUs, displayId, codec, flags, encodeTimeUs, payload) => {
-      if (this.closed) return;
+      if (signal.aborted) return;
       this.lastHostEncodeUs = encodeTimeUs || this.lastHostEncodeUs;
       this.callbacks.onVideoFrame?.({
         frameSeq: seq,
@@ -125,9 +161,12 @@ export class NnDeskHybridTransport {
         payload,
       });
     };
-    const onDatagram = (rawBytes) => this.handleIncomingDatagram(rawBytes);
+    const onDatagram = (rawBytes) => {
+      if (!signal.aborted) this.handleIncomingDatagram(rawBytes);
+    };
     const onStatus = (state, detail) => {
-      if (state === "disconnected" && !this.closed) {
+      if (signal.aborted) return;
+      if (state === "disconnected") {
         this.close(false);
         this.callbacks.onDisconnected?.(detail);
       } else {
@@ -140,9 +179,10 @@ export class NnDeskHybridTransport {
       onControl,
       onVideo,
       onDatagram,
-      onStatus
+      onStatus,
+      signal
     );
-    if (this.closed) {
+    if (signal.aborted) {
       try { iroh.close(); } catch {}
       throw new Error("连接已取消");
     }
@@ -158,39 +198,50 @@ export class NnDeskHybridTransport {
         wasm: this.wasm,
         getDisplays: () => this.bootstrap?.displays || [{ id: 0 }],
         getActiveDisplayId: () => this.callbacks.getActiveDisplayId?.() ?? this.bootstrap?.displays?.[0]?.id ?? 0,
-        sendSignal: (k, p, mid, ml) => this.sendWebRtcSignal(k, p, mid, ml),
-        requestIdr: (dispId, code) => this.requestIdrThrottled(dispId, code),
-        onControl: (msg, raw) => this.handleIncomingControl(msg, raw, "webrtc"),
+        sendSignal: (k, p, mid, ml) => {
+          if (!signal.aborted) this.sendWebRtcSignal(k, p, mid, ml);
+        },
+        requestIdr: (dispId, code) => {
+          if (!signal.aborted) this.requestIdrThrottled(dispId, code);
+        },
+        onControl: (msg, raw) => {
+          if (!signal.aborted) this.handleIncomingControl(msg, raw, "webrtc");
+        },
         onVideo: (pkt) => {
+          if (signal.aborted) return;
           this.lastHostEncodeUs = pkt.encodeTimeUs || this.lastHostEncodeUs;
           this.callbacks.onVideoFrame?.(pkt);
         },
-        onDatagram: (raw) => this.handleIncomingDatagram(raw),
+        onDatagram,
         onReady: () => {
+          if (signal.aborted) return;
           this.p2pActive = true;
           this.emitTelemetry();
           this.callbacks.onTransportUpgraded?.();
         },
         onFallback: (reason) => {
+          if (signal.aborted) return;
           this.p2pActive = false;
           this.linkMode = "relay";
           this.emitTelemetry();
           this.callbacks.onRelayFallback?.(reason);
         },
         onPathStats: (mode, rtt) => {
+          if (signal.aborted) return;
           this.linkMode = mode;
           if (rtt > 0) this.rttMs = rtt;
           this.emitTelemetry();
         },
       });
       this.webrtc.start(opts.customIce).catch((err) => {
+        if (signal.aborted) return;
         console.warn("[nnDesk WebRTC] 升级失败，保持 iroh-relay：", err);
         this.webrtc?.triggerFallback(true, "init_error");
       });
     }
 
     this.pingTimer = setInterval(() => {
-      if (this.closed || !this.wasm) return;
+      if (signal.aborted || !this.wasm) return;
       const nowUs = Math.round(performance.now() * 1000);
       this.sendDatagramBytes(this.wasm.wasm_encode_telemetry_ping_dg(this.pingSeq++, nowUs));
     }, 2000);
@@ -202,9 +253,10 @@ export class NnDeskHybridTransport {
    * 节流向被控端发送 `RequestIdr`（200ms 合并窗口防信令风暴）。
    */
   requestIdrThrottled(displayId, reasonCode = 1) {
+    if (this.closed || !this.wasm) return;
     const now = performance.now();
-    const prev = this.lastIdrReqAt.get(displayId) || 0;
-    if (now - prev < 200 || !this.wasm) return;
+    const prev = this.lastIdrReqAt.get(displayId);
+    if (prev !== undefined && now - prev < 200) return;
     this.lastIdrReqAt.set(displayId, now);
     this.sendControlBytes(this.wasm.wasm_encode_request_idr(displayId, reasonCode));
   }
@@ -346,6 +398,8 @@ export class NnDeskHybridTransport {
   close(notify = false) {
     if (this.closed) return;
     this.closed = true;
+    this.sessionAbort?.abort();
+    this.sessionAbort = null;
     if (this.pingTimer) clearInterval(this.pingTimer);
     this.pingTimer = null;
     this.webrtc?.close();
@@ -353,6 +407,11 @@ export class NnDeskHybridTransport {
     try { this.iroh?.close(); } catch {}
     this.iroh = null;
     this.p2pActive = false;
+    // 同一实例可以立即重连，首帧恢复和链路指标不能沿用旧主机的状态。
+    this.lastIdrReqAt.clear();
+    this.rttMs = 0;
+    this.lastHostEncodeUs = 0;
+    this.bootstrap = null;
     if (notify) this.callbacks.onDisconnected?.("closed");
   }
 }

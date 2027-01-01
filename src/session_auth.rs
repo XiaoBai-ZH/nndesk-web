@@ -32,6 +32,36 @@ pub const TRUSTED_PEER_CREDENTIAL: &[u8] = b"trusted-peer";
 /// 主机明确拒绝凭据时的线缆理由；其他拒绝原因不得触发自动换方式重试。
 pub const CREDENTIAL_AUTH_FAILED_REASON: &str = "凭据错误或临时 PIN 已过期";
 
+/// 鉴权通过后，主机仍可能在分配桌面时拒绝会话。只提取提示，不重试凭据或自动接管。
+/// 新端发送结构化冲突，旧端只发送拒绝原因；两者都不向浏览器暴露占用者名称。
+pub fn negotiation_rejection(message: &ControlMessage) -> Option<&str> {
+    const BUSY: &str = "远端桌面正被其他会话占用，请稍后再试";
+    match message {
+        ControlMessage::SessionTakeoverConflict(_) => Some(BUSY),
+        ControlMessage::AuthResult {
+            accepted: false,
+            reason,
+            ..
+        } => {
+            let reason = reason.as_deref().unwrap_or_default().trim();
+            // 旧主机通过 AppError::Conflict 格式化原因，其他资源冲突应保留原文。
+            let detail = reason
+                .strip_prefix("资源冲突")
+                .and_then(|s| s.strip_prefix(['：', ':']))
+                .unwrap_or(reason)
+                .trim_start();
+            if detail.starts_with("SessionConflict {") {
+                Some(BUSY)
+            } else if reason.is_empty() {
+                Some("对端拒绝流协商")
+            } else {
+                Some(reason)
+            }
+        }
+        _ => None,
+    }
+}
+
 /// 浏览器端发起连接时的配置参数（支持协助票据/PIN、无人值守密码与同账号免密直连）。
 #[derive(Clone, Debug, Deserialize)]
 pub struct WebConnectConfig {

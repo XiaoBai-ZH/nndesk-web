@@ -126,15 +126,28 @@ export function sanitizeRelayUrlsForPage(
   const sameOriginRelay = parsedPage ? `${parsedPage.origin}/relay` : "";
   const defaultRelay = resolveDefaultRelayUrl(serverUrl, customRelayUrl);
 
-  const preferred = [];
-  const fallback = [];
-  const seen = new Set();
+  const preferred = new Map();
+  const fallback = new Map();
+  // 只有页面和配置的服务器是已知网关。第三方中继的不同路径可能是独立服务。
+  const gatewayRoots = new Map();
+  for (const site of [parsedPage, parsedServer]) {
+    if (!site || site.origin === "null") continue;
+    const root = site.origin + "/";
+    for (const suffix of ["", "relay", "relay/"]) gatewayRoots.set(root + suffix, root);
+  }
+  const advertisedRoots = new Set();
 
-  const pushUnique = (bucket, urlStr) => {
-    const clean = String(urlStr || "").trim();
-    if (!clean || seen.has(clean)) return;
-    seen.add(clean);
-    bucket.push(clean);
+  // 按浏览器规范化的完整地址去重，保留非默认端口和查询参数。设备通告根地址时
+  // 只替换对应网关的值，Map 的插入顺序保持不变。
+  const pushUnique = (bucket, url, href = url) => {
+    const root = gatewayRoots.get(href);
+    const key = root ?? href;
+    if (href === root && !advertisedRoots.has(root)) {
+      advertisedRoots.add(root);
+      bucket.set(root, url);
+    } else if (!bucket.has(key)) {
+      bucket.set(key, url);
+    }
   };
 
   const candidates = [];
@@ -154,12 +167,8 @@ export function sanitizeRelayUrlsForPage(
       continue;
     }
     const hostLoopback = isLoopbackHostname(parsed.hostname);
-    // 远端页面绝不拨号不可达的 127.0.0.1 中继（对应 server-guard P2-2 客户端兜底）
-    if (hostLoopback && parsedPage && !pageIsLoopback) {
-      if (defaultRelay) pushUnique(preferred, defaultRelay);
-      if (sameOriginRelay) pushUnique(preferred, sameOriginRelay);
-      continue;
-    }
+    // 默认地址和本站网关已列入候选，不能在此绕过它们各自的协议及环回检查。
+    if (hostLoopback && parsedPage && !pageIsLoopback) continue;
     if (isHttpsPage && parsed.protocol === "http:") {
       const sameAsPage = parsedPage && parsed.hostname === parsedPage.hostname;
       const sameAsServer = parsedServer && parsed.hostname === parsedServer.hostname;
@@ -168,16 +177,16 @@ export function sanitizeRelayUrlsForPage(
       } else if (sameAsServer && parsedServer?.protocol === "https:") {
         pushUnique(preferred, `${parsedServer.origin}/relay`);
       } else if (hostLoopback) {
-        pushUnique(fallback, clean);
+        pushUnique(fallback, clean, parsed.href);
       }
       // 其他跨主机明文 http:// 在 HTTPS 页面必遭 Mixed Content 拒绝，直接剔除
       continue;
     }
-    if (parsed.protocol === "https:") pushUnique(preferred, clean);
-    else if (parsed.protocol === "http:") pushUnique(fallback, clean);
+    if (parsed.protocol === "https:") pushUnique(preferred, clean, parsed.href);
+    else if (parsed.protocol === "http:") pushUnique(fallback, clean, parsed.href);
   }
 
-  return [...preferred, ...fallback];
+  return [...preferred.values(), ...fallback.values()];
 }
 
 /**
