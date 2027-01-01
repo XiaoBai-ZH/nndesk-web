@@ -45,11 +45,11 @@ const state = {
   moreDevices: [],
   selectedItem: null,
   localEndpointId: "",
+  textMode: false,
   browserSupportsHevc: false,
   hevcCapable: false,
   preferredCodec: "H264",
   hevcFallbackNotified: false,
-  textMode: false,
   transport: null,
   decoders: new Map(),
   audio: new OpusAudioPlayer(),
@@ -316,8 +316,6 @@ async function startSession({
   hostNameHint = "", viewOnly = false, forceRelay = false, openFilesAfter = false, textMode = false,
 }) {
   closeSession(false);
-  state.textMode = textMode;
-  if (textMode) state.qualityProfile.targetFps = 30;
   $("session-view").hidden = false;
   $("connecting-card").hidden = false;
   $("connecting-title").textContent = hostNameHint ? `正在连接 ${hostNameHint}` : "正在连接远端主机";
@@ -327,6 +325,8 @@ async function startSession({
 
   state.grantedFullControl = true;
   state.viewOnly = viewOnly;
+  state.textMode = textMode;
+  if (textMode) state.qualityProfile.targetFps = 30;
   syncMutationControls(state);
   updateSignalAndHud(state);
 
@@ -344,6 +344,7 @@ async function startSession({
       },
     });
 
+    Object.assign(state, sessionCodecOptions(state.browserSupportsHevc, textMode));
     const transport = new NnDeskHybridTransport({
       getActiveDisplayId: () => state.activeDisplayId,
       onStep: (_s, detail) => { $("connecting-detail").textContent = detail; },
@@ -374,7 +375,6 @@ async function startSession({
     });
     state.transport = transport;
 
-    Object.assign(state, sessionCodecOptions(state.browserSupportsHevc, textMode));
     const { bootstrap } = await transport.connect({
       endpointId, relayUrls: safeRelayUrls, authMethod: effectiveAuthMethod, credential: effectiveCred,
       viewOnly, forceRelay, textMode, supportsHevc: state.hevcCapable, audioEnabled: true,

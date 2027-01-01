@@ -3,8 +3,8 @@
 // 356px Apple HIG 三分段控制中心（画质/视图/工具）、8 分支白话链路诊断与 64 KiB 文件抽屉。
 
 import { formatDisplayLabel } from "./api.js";
-import { installPixelView } from "./pixel_view.js";
 import { startLinkDiagnosis } from "./diag_probe.js";
+import { installPixelView } from "./pixel_view.js";
 import { copyTextSafely } from "./ui_icons.js";
 import { loadRemoteDir, renderAppsV2List, renderTransferList } from "./ui_session_drawer.js";
 
